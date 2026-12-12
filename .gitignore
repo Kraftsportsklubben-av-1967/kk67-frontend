@@ -14,3 +14,4 @@ __pycache__/
 
 # Generated PDF editions, published separately from the frontend.
 /assets/public/stats/
+/assets/public/.stats-*/

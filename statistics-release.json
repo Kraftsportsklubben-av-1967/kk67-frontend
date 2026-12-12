@@ -1,0 +1,9 @@
+{
+  "tag": "statistics-2026-12-01",
+  "catalog_sha256": "a3ca0bfbf8cb377c293c288d343ef8dae8821fe8fd28c97d62c72252f9e69979",
+  "source": {
+    "repository": "Kraftsportsklubben-av-1967/kk67-lifter-stats",
+    "revision": "f69dba7f471dd07e955208ef849b27ee1c01ce08",
+    "edition": "2026-12-01-bod-print-2"
+  }
+}

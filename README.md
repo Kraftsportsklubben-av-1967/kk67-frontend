@@ -43,7 +43,9 @@ via `workflow_dispatch`. Pull requests, merges and direct pushes **do not run CI
 or deploy**. A manual run on Ubuntu runs uploader regressions, `yarn test` and
 `yarn build` before uploading. Production uploads require selecting `master`;
 selecting another branch runs checks only, without production FTP credentials
-or the Google Maps key.
+or the Google Maps key. The separate, explicit `publish_statistics` option
+uploads only statistics media from the selected branch; it never deploys the
+frontend. See [Statistics books](#statistics-books).
 
 To deploy, open **Actions > Frontend CI and deployment > Run workflow**, select
 `master`, and run the workflow, or use:
@@ -54,14 +56,16 @@ gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-front
 
 The workflow checks out only this repository and uploads directly from the runner
 using `scripts\upload-frontend.ps1` and `scripts\ftps.psm1`. It does not retain
-an Actions build artifact or fetch a separate deployment controller.
+an Actions build artifact or fetch a separate deployment controller. Statistics-only
+runs download the pinned public PDF release, not the private statistics source repo.
 
 Configure these repository secrets under **Settings > Secrets and variables >
 Actions**: `FTP_USERNAME`, `FTP_PASSWORD`, and `VITE_GOOGLE_API_KEY`. Missing
 production secrets stop deployment. Do not commit a `.env` file.
 
 The destination is `ftp.c9ry3m6by.service.one`, directory `webroots/r1058728`.
-Deployments run one at a time; a newer run does not cancel an active upload.
+Production frontend and statistics-only deployments share a concurrency group;
+a newer run does not cancel an active upload.
 The uploader never deletes remote files, preserving server routing configuration
 and separately uploaded media. Uploads are not atomic and have no automatic rollback.
 
@@ -123,6 +127,15 @@ is not a ranking of members' importance to the club.
 
 The catalog and unchanged PDFs come from `kk67-stats export-web` in the
 [lifter-stats repository](https://github.com/Kraftsportsklubben-av-1967/kk67-lifter-stats).
+`statistics-release.json` pins the public frontend release and its catalog SHA-256,
+and records the upstream revision and frozen edition. The current source is
+`kk67-lifter-stats/main` at `f69dba7f471dd07e955208ef849b27ee1c01ce08`,
+edition `2026-12-01-bod-print-2`: **Hovedløftere, 299 pages**, and **Almanakk,
+3,490 pages**. These are the original screen PDFs, not the print drafts. Their
+results run through 1 December 2026; this update does not collect newer results.
+Only the catalog and its PDFs are public release assets, never private analysis
+datasets, source journals or the source repository.
+
 The version 1 catalog contains `edition` (ISO date) and `reports`, whose entries
 have `id` (`main` or `history`), `title`, `path`, `page_count`, `size_bytes` and
 `sha256`. PDF paths are relative to `/public/stats/`, with the edition date
@@ -147,10 +160,59 @@ old PDFs. Same-year corrections stay within that annual edition. Add only review
 major changes with repeated `--update-note` options; an empty list means no notes
 have been supplied, not that nothing changed.
 
-For local preview, place the **contents** of an exported bundle under
-`assets\public\stats`, then run `yarn build` and `yarn preview`. This generated
-directory is Git-ignored. A clean checkout intentionally has no books; publishing
-the frontend alone does not publish an edition.
+For local preview, install dependencies, then download the pinned public release:
+
+```sh
+yarn stats:prepare
+yarn build
+yarn preview
+```
+
+`stats:prepare` uses the same catalog parser as the reader and checks the pinned
+catalog hash plus every PDF's hash, size and header. It stages all downloads before
+replacing the local catalog, retains older PDF files, and fails rather than
+silently keeping a stale bundle. The generated `assets/public/stats` directory
+remains Git-ignored. An ordinary clean frontend build/deployment still has no
+books and does not replace separately published statistics.
+
+To publish this release with the existing **Frontend CI and deployment** action,
+select the reviewed branch and enable **publish_statistics**, or run:
+
+```sh
+gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-frontend --ref master -f publish_statistics=true
+```
+
+Before the reader PR is merged, use its branch in place of `master`. This explicit
+mode runs the regressions and build, downloads the pinned bundle without a private
+repository token, and checks the live catalog for newer editions or archives that
+would be lost. It uses the existing `FTP_USERNAME` and `FTP_PASSWORD` secrets to
+upload only `public/stats`, PDFs first and `index.json` last. It does not need a
+Maps key or deploy the reader's frontend code. Production frontend and statistics
+uploads cannot overlap. Afterwards it verifies the exact live catalog, PDF hashes,
+`application/pdf` responses and byte-range requests. A failed upload or read-back
+fails the workflow; already uploaded files are not rolled back.
+
+To recheck an installed bundle against the live host, run `yarn stats:verify`.
+
+For a future update, select the newest reviewed screen PDFs on upstream `main`
+and export to a new directory, retaining `--previous-catalog` as described above.
+The current release was exported with:
+
+```powershell
+uv run --frozen kk67-stats export-web `
+  --main-pdf editions/2026-12-01-bod-print-2/kk67-main-lifters.pdf `
+  --almanac-pdf editions/2026-12-01-bod-print-2/kk67-almanac.pdf `
+  --edition-date 2026-12-01 --edition-year 2026 --next-edition-year 2027 `
+  --update-note "Oppdatert til bokutgaven fra 1. desember 2026, med resultater til og med denne datoen." `
+  --output reports/web-2026-12-01
+```
+
+Create a new frontend GitHub release with `index.json` and every referenced
+content-hashed PDF as flat release assets. Never replace assets in an existing
+release. Update `statistics-release.json` with its tag, the SHA-256 of the exact
+catalog bytes, and the upstream source revision/edition, then prepare and review
+the bundle before explicitly publishing it. The importer reconstructs the catalog's
+dated folders. Private input files must not be added to the release.
 
 To preview a separate media upload without reading credentials or connecting:
 

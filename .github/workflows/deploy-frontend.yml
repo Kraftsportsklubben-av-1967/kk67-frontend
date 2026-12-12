@@ -2,12 +2,17 @@ name: Frontend CI and deployment
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_statistics:
+        description: 'Upload only the pinned statistics PDFs and catalog (from the selected branch)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: frontend-${{ github.ref }}
+  group: frontend-${{ inputs.publish_statistics && 'refs/heads/master' || github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -41,17 +46,51 @@ jobs:
       - name: Run tests
         run: yarn test
 
+      - name: Prepare statistics bundle
+        if: inputs.publish_statistics
+        run: yarn stats:prepare
+
       - name: Build frontend
         env:
-          VITE_GOOGLE_API_KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && secrets.VITE_GOOGLE_API_KEY || '' }}
+          PUBLISH_STATISTICS: ${{ inputs.publish_statistics }}
+          VITE_GOOGLE_API_KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.publish_statistics && secrets.VITE_GOOGLE_API_KEY || '' }}
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -eq 'refs/heads/master' -and [string]::IsNullOrEmpty($env:VITE_GOOGLE_API_KEY)) {
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -eq 'refs/heads/master' -and $env:PUBLISH_STATISTICS -ne 'true' -and [string]::IsNullOrEmpty($env:VITE_GOOGLE_API_KEY)) {
             throw 'Configure the VITE_GOOGLE_API_KEY repository secret before deploying.'
           }
           yarn build
 
+      - name: Check existing statistics publication
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
+        run: yarn stats:check-live
+
+      - name: Upload statistics using FTPS
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
+        env:
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:FTP_USERNAME) -or [string]::IsNullOrEmpty($env:FTP_PASSWORD)) {
+            throw 'Configure both FTP_USERNAME and FTP_PASSWORD repository secrets before deploying.'
+          }
+          $password = ConvertTo-SecureString $env:FTP_PASSWORD -AsPlainText -Force
+          $credential = [PSCredential]::new($env:FTP_USERNAME, $password)
+          Import-Module .\scripts\ftps.psm1
+          $pdfRoot = Join-Path $env:RUNNER_TEMP 'statistics-pdfs'
+          $catalogRoot = Join-Path $env:RUNNER_TEMP 'statistics-catalog'
+          $mediaRoot = Join-Path $pdfRoot 'public'
+          New-Item -ItemType Directory -Path $mediaRoot, $catalogRoot | Out-Null
+          Copy-Item -Recurse -LiteralPath .\assets\public\stats -Destination $mediaRoot
+          Move-Item -LiteralPath (Join-Path $mediaRoot 'stats/index.json') -Destination $catalogRoot
+          Send-FtpsDirectory -SourcePath $pdfRoot -FtpHost ftp.c9ry3m6by.service.one -RemotePath webroots/r1058728 -Credential $credential
+          Send-FtpsDirectory -SourcePath $catalogRoot -FtpHost ftp.c9ry3m6by.service.one -RemotePath webroots/r1058728/public/stats -PublishLast index.json -Credential $credential
+
+      - name: Verify published statistics
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
+        run: yarn stats:verify
+
       - name: Upload frontend using FTPS
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.publish_statistics
         env:
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
