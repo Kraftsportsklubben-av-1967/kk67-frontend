@@ -43,7 +43,9 @@ via `workflow_dispatch`. Pull requests, merges and direct pushes **do not run CI
 or deploy**. A manual run on Ubuntu runs uploader regressions, `yarn test` and
 `yarn build` before uploading. Production uploads require selecting `master`;
 selecting another branch runs checks only, without production FTP credentials
-or the Google Maps key.
+or the Google Maps key. The separate, explicit `publish_statistics` option
+uploads only statistics media from the selected branch; it never deploys the
+frontend. See [Statistics books](#statistics-books).
 
 To deploy, open **Actions > Frontend CI and deployment > Run workflow**, select
 `master`, and run the workflow, or use:
@@ -54,14 +56,16 @@ gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-front
 
 The workflow checks out only this repository and uploads directly from the runner
 using `scripts\upload-frontend.ps1` and `scripts\ftps.psm1`. It does not retain
-an Actions build artifact or fetch a separate deployment controller.
+an Actions build artifact or fetch a separate deployment controller. The statistics
+catalog and PDFs are committed here and require no access to the private statistics repo.
 
 Configure these repository secrets under **Settings > Secrets and variables >
 Actions**: `FTP_USERNAME`, `FTP_PASSWORD`, and `VITE_GOOGLE_API_KEY`. Missing
 production secrets stop deployment. Do not commit a `.env` file.
 
 The destination is `ftp.c9ry3m6by.service.one`, directory `webroots/r1058728`.
-Deployments run one at a time; a newer run does not cancel an active upload.
+Production frontend and statistics-only deployments share a concurrency group;
+a newer run does not cancel an active upload.
 The uploader never deletes remote files, preserving server routing configuration
 and separately uploaded media. Uploads are not atomic and have no automatic rollback.
 
@@ -110,6 +114,114 @@ Add `-SkipUnchangedImages` for the same incremental image behavior as CI. Omit i
 to force a full image upload and refresh the baseline, for example after manually
 changing or deleting remote images. `-WhatIf` never reads remote state, so its
 file count is an upper bound rather than an exact incremental-upload count.
+
+## Statistics books
+
+The public `/statistikk` route is linked from desktop and mobile navigation.
+It reads `/public/stats/index.json`, lists the main-lifters book and almanac,
+and loads a browser-native PDF reader only after **Les på siden** is selected.
+Direct open/download links stay available, including on mobile browsers that
+cannot embed PDFs. Missing or invalid catalogs show an error and retry button.
+The main-book card explains that its competition/activity and historical focus
+is not a ranking of members' importance to the club.
+
+The catalog and unchanged PDFs come from `kk67-stats export-web` in the
+[lifter-stats repository](https://github.com/Kraftsportsklubben-av-1967/kk67-lifter-stats).
+The reviewed PDFs and catalog are committed directly in `assets/public/stats`,
+so a clean checkout includes the books. The current source is
+`kk67-lifter-stats/main` at `f69dba7f471dd07e955208ef849b27ee1c01ce08`,
+edition `2026-12-01-bod-print-2`: **Hovedløftere uses the finished BoD interior,
+386 pages**, and **Almanakk has 3,490 pages**. The BoD interior comes from
+`bod/kk67-bod-innmat.pdf`; the separate wraparound cover is not included. Both
+PDFs are copied byte for byte, without rebuilding or modifying them. Their
+results run through 1 December 2026; this update does not collect newer results.
+Git marks these PDFs as binary to preserve their checksums across checkouts.
+Only the catalog and its PDFs are copied here, never private analysis datasets
+or source journals. There is no separate GitHub release or runtime download step.
+
+The version 1 catalog contains `edition` (ISO date) and `reports`, whose entries
+have `id` (`main` or `history`), `title`, `path`, `page_count`, `size_bytes` and
+`sha256`. PDF paths are relative to `/public/stats/`, with the edition date
+and content hash identifying the exact published bytes. No analysis datasets
+are needed in the frontend or PHP backend.
+
+Annual editions add compatible version 1 fields: `edition_year`, reviewed
+plain-text `highlights`, an `archive` of earlier edition records, and an optional
+`next_edition_year`. An edition record has the same date, year, reports and
+highlights fields as the current edition. Archive years must be distinct and
+older than the current year. Selecting a year switches its books and update notes
+and closes the old reader. A planned year has no PDF links or invented release date.
+Year navigation uses the same responsive sidebar layout as `/about`: beside the
+books on desktop and above them on smaller screens. New editions appear from the
+catalog without adding hardcoded future years.
+Older catalogs still show their books, using the edition date's year as the label,
+without inventing update notes or a next-release announcement.
+
+Use `--previous-catalog` on the next `export-web` run to preserve the annual archive.
+The exporter makes a self-contained bundle, verifying and copying all referenced
+old PDFs. Same-year corrections stay within that annual edition. Add only reviewed
+major changes with repeated `--update-note` options; an empty list means no notes
+have been supplied, not that nothing changed.
+
+For local preview, install dependencies, then build and serve the committed files:
+
+```sh
+yarn build
+yarn preview
+```
+
+Vite copies the PDFs unchanged into `dist/public/stats`. The regression suite
+checks the real catalog and every referenced PDF's hash, size and header.
+A normal frontend deployment includes the books.
+
+To publish only the PDFs and catalog with the existing **Frontend CI and deployment** action,
+select the reviewed branch and enable **publish_statistics**, or run:
+
+```sh
+gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-frontend --ref master -f publish_statistics=true
+```
+
+Before the reader PR is merged, use its branch in place of `master`. This explicit
+mode runs the regressions and build. It uses the existing
+`FTP_USERNAME` and `FTP_PASSWORD` secrets to
+upload only `public/stats`, PDFs first and `index.json` last. It does not need a
+Maps key or deploy the reader's frontend code. Production frontend and statistics
+uploads cannot overlap. Afterwards it verifies the exact live catalog, PDF hashes,
+`application/pdf` responses and byte-range requests. A failed upload or read-back
+fails the workflow; already uploaded files are not rolled back.
+
+For a future update, select the newest reviewed PDFs on upstream `main`
+and export to a new directory, retaining `--previous-catalog` as described above.
+The current bundle was exported with:
+
+```powershell
+uv run --frozen kk67-stats export-web `
+  --main-pdf editions/2026-12-01-bod-print-2/bod/kk67-bod-innmat.pdf `
+  --almanac-pdf editions/2026-12-01-bod-print-2/kk67-almanac.pdf `
+  --edition-date 2026-12-01 --edition-year 2026 --next-edition-year 2027 `
+  --update-note "Hovedløftere vises som BoD-innmat på 386 sider." `
+  --update-note "Almanakken er oppdatert til utgaven fra 1. desember 2026, med resultater til og med denne datoen." `
+  --output reports/web-bod-2026-12-01
+```
+
+Copy the bundle's contents into `assets/public/stats` and commit its catalog and
+content-hashed PDFs together. Retain referenced annual archives, review the
+update notes, and update the source revision/edition above. Do not copy private
+input files. Existing dated PDFs on the server are never deleted by deployment.
+
+To preview a separate media upload without reading credentials or connecting:
+
+```powershell
+Import-Module .\scripts\ftps.psm1
+Send-FtpsDirectory -SourcePath .\assets\public\stats -FtpHost ftp.c9ry3m6by.service.one -RemotePath webroots/r1058728/public/stats -PublishLast index.json -WhatIf
+```
+
+An actual upload needs a separate explicit deployment decision and credentials,
+as described above. Publish PDFs first and `index.json` last, retaining old PDFs.
+Do not overlap this upload with a full frontend deployment. Publication is not
+atomic; verify the catalog and both PDF URLs afterwards. Each PDF must return
+`application/pdf`, not the SPA's HTML fallback, and support byte-range requests.
+The existing Apache routing already leaves real static files untouched.
 
 ## Available Scripts
 
