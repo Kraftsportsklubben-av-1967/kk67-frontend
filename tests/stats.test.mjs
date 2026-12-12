@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { after, test } from 'node:test'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createServer } from 'vite'
-import {
-  checkStatsPublication,
-  prepareStatsBundle,
-  verifyStatsPublication,
-} from '../scripts/stats-bundle.mjs'
 
 const server = await createServer({
   server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -260,145 +253,17 @@ test('update notes are plain text and an empty list is not presented as proof of
   assert.doesNotMatch(html, /<b>Reviewed change/)
 })
 
-function releaseBundle(data = catalog()) {
-  const files = new Map()
+test('the committed catalog and PDFs form a complete, byte-exact website bundle', async () => {
+  const base = new URL('../assets/public/stats/', import.meta.url)
+  const data = parseStatsCatalog(JSON.parse(await readFile(new URL('index.json', base), 'utf8')))
   for (const edition of [data, ...data.archive]) {
     for (const report of edition.reports) {
-      const bytes = Buffer.from(`%PDF-1.7\n${edition.edition_year}/${report.id}\n`)
-      report.sha256 = createHash('sha256').update(bytes).digest('hex')
-      report.size_bytes = bytes.length
-      const basename = report.id === 'main' ? 'kk67-main-lifters' : 'kk67-almanac'
-      report.path = `${edition.edition}/${basename}-${report.sha256}.pdf`
-      files.set(path.posix.basename(report.path), bytes)
+      const bytes = await readFile(new URL(report.path, base))
+      assert.equal(bytes.subarray(0, 5).toString('ascii'), '%PDF-')
+      assert.equal(bytes.length, report.size_bytes, report.path)
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), report.sha256, report.path)
     }
   }
-  const bytes = Buffer.from(JSON.stringify(data))
-  files.set('index.json', bytes)
-  return {
-    catalog: parseStatsCatalog(data),
-    files,
-    bytes,
-    release: { tag: 'statistics-test', catalog_sha256: createHash('sha256').update(bytes).digest('hex') },
-  }
-}
-
-async function bundleDirectory(t) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'kk67-stats-test-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  return path.join(directory, 'stats')
-}
-
-test('prepares the pinned release and its annual archive without deleting older PDFs', async (t) => {
-  const bundle = releaseBundle({ ...catalog(), archive: [pastEdition()] })
-  const output = await bundleDirectory(t)
-  await mkdir(output)
-  await writeFile(path.join(output, 'older.pdf'), 'keep this existing PDF')
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    assert.ok(url.startsWith('https://github.com/Kraftsportsklubben-av-1967/kk67-frontend/releases/download/statistics-test/'))
-    const bytes = bundle.files.get(path.posix.basename(new URL(url).pathname))
-    assert.ok(bytes, 'Only download the catalog and its PDFs')
-    return new Response(bytes)
-  })
-  assert.deepEqual(await prepareStatsBundle(bundle.release, output, parseStatsCatalog), bundle.catalog)
-  assert.deepEqual(await readFile(path.join(output, 'index.json')), bundle.bytes)
-  for (const edition of [bundle.catalog, ...bundle.catalog.archive]) {
-    for (const report of edition.reports) {
-      assert.deepEqual(await readFile(path.join(output, report.path)), bundle.files.get(path.posix.basename(report.path)))
-    }
-  }
-  assert.equal(await readFile(path.join(output, 'older.pdf'), 'utf8'), 'keep this existing PDF')
-})
-
-test('failed or tampered release downloads leave the previous local catalog untouched', async (t) => {
-  const bundle = releaseBundle()
-  const output = await bundleDirectory(t)
-  await mkdir(output)
-  await writeFile(path.join(output, 'index.json'), 'previous catalog')
-  for (const failure of ['catalog', 'pdf', 'missing']) {
-    t.mock.method(globalThis, 'fetch', async (url) => {
-      const name = path.posix.basename(new URL(url).pathname)
-      const bytes = bundle.files.get(name)
-      if (failure === 'catalog' && name === 'index.json') return new Response('{}')
-      if (name.startsWith('kk67-almanac')) {
-        if (failure === 'pdf') return new Response(Buffer.alloc(bytes.length))
-        if (failure === 'missing') return new Response('missing', { status: 404 })
-      }
-      return new Response(bytes)
-    })
-    await assert.rejects(prepareStatsBundle(bundle.release, output, parseStatsCatalog),
-      /checksum mismatch|PDF integrity check failed|HTTP 404/)
-    assert.equal(await readFile(path.join(output, 'index.json'), 'utf8'), 'previous catalog')
-    await assert.rejects(readFile(path.join(output, bundle.catalog.reports[0].path)), { code: 'ENOENT' })
-    t.mock.restoreAll()
-  }
-})
-
-test('publication permits same-year corrections but refuses downgrades or lost annual archives', async (t) => {
-  t.mock.method(console, 'log', () => {})
-  let previous = catalog()
-  t.mock.method(globalThis, 'fetch', async () =>
-    new Response(JSON.stringify(previous), { headers: { 'Content-Type': 'application/json' } }))
-  const next = parseStatsCatalog(catalog())
-  await checkStatsPublication(next, 'https://example.test', parseStatsCatalog)
-
-  previous = { ...catalog(), edition_year: 2027 }
-  await assert.rejects(checkStatsPublication(next, 'https://example.test', parseStatsCatalog), /newer published/)
-  previous = { ...catalog(), archive: [pastEdition()] }
-  await assert.rejects(checkStatsPublication(next, 'https://example.test', parseStatsCatalog), /archived edition 2025/)
-  const withArchive = parseStatsCatalog(previous)
-  await checkStatsPublication(withArchive, 'https://example.test', parseStatsCatalog)
-  await assert.rejects(checkStatsPublication({ ...withArchive, edition_year: 2027 },
-    'https://example.test', parseStatsCatalog), /archived edition 2026/)
-})
-
-test('publication distinguishes an absent catalog from network or invalid-catalog failures', async (t) => {
-  const messages = []
-  t.mock.method(console, 'log', message => messages.push(message))
-  for (const response of [
-    new Response('missing', { status: 404 }),
-    new Response('<html>SPA</html>', { headers: { 'Content-Type': 'text/html' } }),
-  ]) {
-    t.mock.method(globalThis, 'fetch', async () => response)
-    await checkStatsPublication(parseStatsCatalog(catalog()), 'https://example.test', parseStatsCatalog)
-  }
-  assert.equal(messages.length, 2)
-  for (const response of [
-    new Response('unavailable', { status: 503 }),
-    new Response('{}', { headers: { 'Content-Type': 'application/json' } }),
-  ]) {
-    t.mock.method(globalThis, 'fetch', async () => response)
-    await assert.rejects(checkStatsPublication(parseStatsCatalog(catalog()), 'https://example.test', parseStatsCatalog))
-  }
-  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Network unavailable') })
-  await assert.rejects(checkStatsPublication(parseStatsCatalog(catalog()), 'https://example.test', parseStatsCatalog),
-    /Network unavailable/)
-})
-
-test('live verification checks the exact catalog, PDF bytes, content types and range responses', async (t) => {
-  const bundle = releaseBundle()
-  t.mock.method(console, 'log', () => {})
-  let failure = ''
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const name = path.posix.basename(new URL(url).pathname)
-    const bytes = bundle.files.get(name)
-    if (name === 'index.json') {
-      return new Response(failure === 'catalog' ? '{}' : bytes,
-        { headers: { 'Content-Type': 'application/json' } })
-    }
-    if (failure === 'html') return new Response('<html>SPA</html>', { headers: { 'Content-Type': 'text/html' } })
-    if (options.headers?.Range) {
-      assert.equal(options.headers.Range, 'bytes=0-4')
-      return new Response(bytes.subarray(0, 5), {
-        status: failure === 'range' ? 200 : 206,
-        headers: { 'Content-Type': 'application/pdf', 'Content-Range': `bytes 0-4/${bytes.length}` },
-      })
-    }
-    return new Response(failure === 'pdf' ? Buffer.alloc(bytes.length) : bytes,
-      { headers: { 'Content-Type': 'application/pdf' } })
-  })
-  await verifyStatsPublication(bundle.catalog, bundle.bytes, 'https://example.test')
-  for (failure of ['catalog', 'html', 'range', 'pdf']) {
-    await assert.rejects(verifyStatsPublication(bundle.catalog, bundle.bytes, 'https://example.test'),
-      /catalog does not match|application\/pdf and byte ranges|PDF integrity check failed/)
-  }
+  const html = await renderPage({ catalog: data })
+  for (const report of data.reports) assert.ok(html.includes(`href="/public/stats/${report.path}"`))
 })

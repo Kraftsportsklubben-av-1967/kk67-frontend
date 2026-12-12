@@ -56,8 +56,8 @@ gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-front
 
 The workflow checks out only this repository and uploads directly from the runner
 using `scripts\upload-frontend.ps1` and `scripts\ftps.psm1`. It does not retain
-an Actions build artifact or fetch a separate deployment controller. Statistics-only
-runs download the pinned public PDF release, not the private statistics source repo.
+an Actions build artifact or fetch a separate deployment controller. The statistics
+catalog and PDFs are committed here and require no access to the private statistics repo.
 
 Configure these repository secrets under **Settings > Secrets and variables >
 Actions**: `FTP_USERNAME`, `FTP_PASSWORD`, and `VITE_GOOGLE_API_KEY`. Missing
@@ -127,14 +127,17 @@ is not a ranking of members' importance to the club.
 
 The catalog and unchanged PDFs come from `kk67-stats export-web` in the
 [lifter-stats repository](https://github.com/Kraftsportsklubben-av-1967/kk67-lifter-stats).
-`statistics-release.json` pins the public frontend release and its catalog SHA-256,
-and records the upstream revision and frozen edition. The current source is
+The reviewed PDFs and catalog are committed directly in `assets/public/stats`,
+so a clean checkout includes the books. The current source is
 `kk67-lifter-stats/main` at `f69dba7f471dd07e955208ef849b27ee1c01ce08`,
-edition `2026-12-01-bod-print-2`: **Hovedløftere, 299 pages**, and **Almanakk,
-3,490 pages**. These are the original screen PDFs, not the print drafts. Their
+edition `2026-12-01-bod-print-2`: **Hovedløftere uses the finished BoD interior,
+386 pages**, and **Almanakk has 3,490 pages**. The BoD interior comes from
+`bod/kk67-bod-innmat.pdf`; the separate wraparound cover is not included. Both
+PDFs are copied byte for byte, without rebuilding or modifying them. Their
 results run through 1 December 2026; this update does not collect newer results.
-Only the catalog and its PDFs are public release assets, never private analysis
-datasets, source journals or the source repository.
+Git marks these PDFs as binary to preserve their checksums across checkouts.
+Only the catalog and its PDFs are copied here, never private analysis datasets
+or source journals. There is no separate GitHub release or runtime download step.
 
 The version 1 catalog contains `edition` (ISO date) and `reports`, whose entries
 have `id` (`main` or `history`), `title`, `path`, `page_count`, `size_bytes` and
@@ -160,22 +163,18 @@ old PDFs. Same-year corrections stay within that annual edition. Add only review
 major changes with repeated `--update-note` options; an empty list means no notes
 have been supplied, not that nothing changed.
 
-For local preview, install dependencies, then download the pinned public release:
+For local preview, install dependencies, then build and serve the committed files:
 
 ```sh
-yarn stats:prepare
 yarn build
 yarn preview
 ```
 
-`stats:prepare` uses the same catalog parser as the reader and checks the pinned
-catalog hash plus every PDF's hash, size and header. It stages all downloads before
-replacing the local catalog, retains older PDF files, and fails rather than
-silently keeping a stale bundle. The generated `assets/public/stats` directory
-remains Git-ignored. An ordinary clean frontend build/deployment still has no
-books and does not replace separately published statistics.
+Vite copies the PDFs unchanged into `dist/public/stats`. The regression suite
+checks the real catalog and every referenced PDF's hash, size and header.
+A normal frontend deployment includes the books.
 
-To publish this release with the existing **Frontend CI and deployment** action,
+To publish only the PDFs and catalog with the existing **Frontend CI and deployment** action,
 select the reviewed branch and enable **publish_statistics**, or run:
 
 ```sh
@@ -183,36 +182,32 @@ gh workflow run deploy-frontend.yml --repo Kraftsportsklubben-av-1967/kk67-front
 ```
 
 Before the reader PR is merged, use its branch in place of `master`. This explicit
-mode runs the regressions and build, downloads the pinned bundle without a private
-repository token, and checks the live catalog for newer editions or archives that
-would be lost. It uses the existing `FTP_USERNAME` and `FTP_PASSWORD` secrets to
+mode runs the regressions and build. It uses the existing
+`FTP_USERNAME` and `FTP_PASSWORD` secrets to
 upload only `public/stats`, PDFs first and `index.json` last. It does not need a
 Maps key or deploy the reader's frontend code. Production frontend and statistics
 uploads cannot overlap. Afterwards it verifies the exact live catalog, PDF hashes,
 `application/pdf` responses and byte-range requests. A failed upload or read-back
 fails the workflow; already uploaded files are not rolled back.
 
-To recheck an installed bundle against the live host, run `yarn stats:verify`.
-
-For a future update, select the newest reviewed screen PDFs on upstream `main`
+For a future update, select the newest reviewed PDFs on upstream `main`
 and export to a new directory, retaining `--previous-catalog` as described above.
-The current release was exported with:
+The current bundle was exported with:
 
 ```powershell
 uv run --frozen kk67-stats export-web `
-  --main-pdf editions/2026-12-01-bod-print-2/kk67-main-lifters.pdf `
+  --main-pdf editions/2026-12-01-bod-print-2/bod/kk67-bod-innmat.pdf `
   --almanac-pdf editions/2026-12-01-bod-print-2/kk67-almanac.pdf `
   --edition-date 2026-12-01 --edition-year 2026 --next-edition-year 2027 `
-  --update-note "Oppdatert til bokutgaven fra 1. desember 2026, med resultater til og med denne datoen." `
-  --output reports/web-2026-12-01
+  --update-note "Hovedløftere vises som BoD-innmat på 386 sider." `
+  --update-note "Almanakken er oppdatert til utgaven fra 1. desember 2026, med resultater til og med denne datoen." `
+  --output reports/web-bod-2026-12-01
 ```
 
-Create a new frontend GitHub release with `index.json` and every referenced
-content-hashed PDF as flat release assets. Never replace assets in an existing
-release. Update `statistics-release.json` with its tag, the SHA-256 of the exact
-catalog bytes, and the upstream source revision/edition, then prepare and review
-the bundle before explicitly publishing it. The importer reconstructs the catalog's
-dated folders. Private input files must not be added to the release.
+Copy the bundle's contents into `assets/public/stats` and commit its catalog and
+content-hashed PDFs together. Retain referenced annual archives, review the
+update notes, and update the source revision/edition above. Do not copy private
+input files. Existing dated PDFs on the server are never deleted by deployment.
 
 To preview a separate media upload without reading credentials or connecting:
 

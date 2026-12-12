@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_statistics:
-        description: 'Upload only the pinned statistics PDFs and catalog (from the selected branch)'
+        description: 'Upload only the committed statistics PDFs and catalog (from the selected branch)'
         type: boolean
         default: false
 
@@ -46,10 +46,6 @@ jobs:
       - name: Run tests
         run: yarn test
 
-      - name: Prepare statistics bundle
-        if: inputs.publish_statistics
-        run: yarn stats:prepare
-
       - name: Build frontend
         env:
           PUBLISH_STATISTICS: ${{ inputs.publish_statistics }}
@@ -59,10 +55,6 @@ jobs:
             throw 'Configure the VITE_GOOGLE_API_KEY repository secret before deploying.'
           }
           yarn build
-
-      - name: Check existing statistics publication
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
-        run: yarn stats:check-live
 
       - name: Upload statistics using FTPS
         if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
@@ -87,7 +79,31 @@ jobs:
 
       - name: Verify published statistics
         if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics
-        run: yarn stats:verify
+        run: |
+          function Get-ResponseHash($response) {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($response.RawContentStream.ToArray()))
+          }
+          $base = 'https://www.kk-67.com/public/stats'
+          $catalogPath = '.\assets\public\stats\index.json'
+          $catalog = Get-Content -Raw -LiteralPath $catalogPath | ConvertFrom-Json
+          $response = Invoke-WebRequest "$base/index.json" -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 120
+          if ([string]$response.Headers['Content-Type'] -notmatch '^application/json(?:;|$)' -or (Get-ResponseHash $response) -ne (Get-FileHash $catalogPath -Algorithm SHA256).Hash) {
+            throw 'The live catalog does not match the committed catalog.'
+          }
+          foreach ($edition in (@($catalog) + @($catalog.archive))) {
+            foreach ($report in $edition.reports) {
+              $url = "$base/$($report.path)"
+              $range = Invoke-WebRequest $url -Headers @{ Range = 'bytes=0-4'; 'Accept-Encoding' = 'identity' } -TimeoutSec 120
+              if ($range.StatusCode -ne 206 -or [string]$range.Headers['Content-Type'] -notmatch '^application/pdf(?:;|$)' -or [string]$range.Headers['Content-Range'] -ne "bytes 0-4/$($report.size_bytes)" -or [Text.Encoding]::ASCII.GetString($range.RawContentStream.ToArray()) -ne '%PDF-') {
+                throw "Invalid PDF content type or byte-range response: $($report.path)"
+              }
+              $pdf = Invoke-WebRequest $url -TimeoutSec 120
+              if ([string]$pdf.Headers['Content-Type'] -notmatch '^application/pdf(?:;|$)' -or $pdf.RawContentStream.Length -ne $report.size_bytes -or (Get-ResponseHash $pdf) -ne $report.sha256) {
+                throw "Live PDF differs from the committed book: $($report.path)"
+              }
+              Write-Host "Verified $($report.title): $($report.page_count) pages; SHA-256 $($report.sha256)"
+            }
+          }
 
       - name: Upload frontend using FTPS
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.publish_statistics

@@ -1,0 +1,29 @@
+{
+  "edition": "2026-12-01",
+  "reports": [
+    {
+      "id": "main",
+      "title": "Hovedløftere",
+      "path": "2026-12-01/kk67-main-lifters-7c72094c3a1cb2c275685e2a3f932a17fd393d92573812bcaee016e1bdc4f917.pdf",
+      "page_count": 386,
+      "size_bytes": 1724183,
+      "sha256": "7c72094c3a1cb2c275685e2a3f932a17fd393d92573812bcaee016e1bdc4f917"
+    },
+    {
+      "id": "history",
+      "title": "Almanakk",
+      "path": "2026-12-01/kk67-almanac-c5c4b72118e0b1108c1ac4a1b31d1c642e2cc277a265b1015407972302e9dfa2.pdf",
+      "page_count": 3490,
+      "size_bytes": 22248291,
+      "sha256": "c5c4b72118e0b1108c1ac4a1b31d1c642e2cc277a265b1015407972302e9dfa2"
+    }
+  ],
+  "edition_year": 2026,
+  "highlights": [
+    "Hovedløftere vises som BoD-innmat på 386 sider.",
+    "Almanakken er oppdatert til utgaven fra 1. desember 2026, med resultater til og med denne datoen."
+  ],
+  "schema_version": 1,
+  "archive": [],
+  "next_edition_year": 2027
+}

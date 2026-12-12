@@ -100,7 +100,6 @@ class DeploymentWorkflowTests(unittest.TestCase):
 
     def test_statistics_publication_requires_explicit_manual_opt_in(self):
         for name in (
-            "Check existing statistics publication",
             "Upload statistics using FTPS",
             "Verify published statistics",
         ):
@@ -121,9 +120,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
             WORKFLOW.index(f"      - name: {name}\n")
             for name in (
                 "Run tests",
-                "Prepare statistics bundle",
                 "Build frontend",
-                "Check existing statistics publication",
                 "Upload statistics using FTPS",
                 "Verify published statistics",
             )
